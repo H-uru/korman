@@ -17,11 +17,14 @@ import bmesh
 import bpy
 import itertools
 import mathutils
-from PyHSPlasma import *
 import weakref
+
+import numpy as np
+from PyHSPlasma import *
 
 from .explosions import ExportError, ExportAssertionError
 from ..helpers import bmesh_from_object, TemporaryObject
+from .. import korlib
 from . import utils
 
 def _set_phys_prop(prop, sim, phys, value=True):
@@ -59,6 +62,32 @@ class PhysicsConverter:
                 indices += (v[0], v[1], v[2],)
                 indices += (v[0], v[2], v[3],)
         return indices
+
+    def _convert_mesh_fast(
+        self,
+        bo: bpy.types.Object,
+        physical: plGenericPhysical,
+        local_space: bool,
+        mat: mathutils.Matrix
+    ) -> np.ndarray:
+        mesh = bo.to_mesh(bpy.context.scene, True, "RENDER", calc_tessface=False)
+        with TemporaryObject(mesh, bpy.data.meshes.remove):
+            if not local_space:
+                utils.transform_mesh(mesh, mat)
+
+            co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+            mesh.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+
+            if co.size == 0:
+                raise ExportError(f"[{bo.name}]: Cannot export a collision mesh with no vertices!")
+
+            if local_space:
+                physical.pos = hsVector3(*mat.to_translation())
+                physical.rot = utils.quaternion(mat.to_quaternion())
+                co *= np.array(mat.to_scale(), dtype=np.float32)
+
+            return co
 
     def _convert_mesh_data(self, bo, physical, local_space, mat, indices=True):
         mesh = bo.to_mesh(bpy.context.scene, True, "RENDER", calc_tessface=False)
@@ -294,9 +323,8 @@ class PhysicsConverter:
     def _export_box(self, bo, physical, local_space, mat):
         """Exports box bounds based on the object"""
         physical.boundsType = plSimDefs.kBoxBounds
-
-        vertices = self._convert_mesh_data(bo, physical, local_space, mat, indices=False)
-        physical.calcBoxBounds(vertices)
+        vertices = self._convert_mesh_fast(bo, physical, local_space, mat)
+        korlib.stuff_box_bounds(physical, vertices)
 
     def _export_hull(self, bo, physical, local_space, mat):
         """Exports convex hull bounds based on the object"""
@@ -332,8 +360,8 @@ class PhysicsConverter:
         """Exports sphere bounds based on the object"""
         physical.boundsType = plSimDefs.kSphereBounds
 
-        vertices = self._convert_mesh_data(bo, physical, local_space, mat, indices=False)
-        physical.calcSphereBounds(vertices)
+        vertices = self._convert_mesh_fast(bo, physical, local_space, mat)
+        korlib.stuff_sphere_bounds(physical, vertices)
 
     def _export_trimesh(self, bo, physical, local_space, mat):
         """Exports an object's mesh as exact physical bounds"""

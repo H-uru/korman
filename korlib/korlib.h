@@ -59,6 +59,23 @@ namespace _detail {
 
 // ============================================================================
 
+class PyBufferRef {
+    Py_buffer m_buffer;
+
+public:
+    PyBufferRef() : m_buffer() {}
+    PyBufferRef(const PyBufferRef&) = delete;
+    PyBufferRef(PyBufferRef&&) = delete;
+    ~PyBufferRef() {
+        PyBuffer_Release(&m_buffer);
+    }
+
+    Py_buffer* get() { return &m_buffer; }
+    Py_buffer* operator ->() { return &m_buffer; }
+};
+
+// ============================================================================
+
 class PyObjectRef {
     PyObject* m_object;
 

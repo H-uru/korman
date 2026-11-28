@@ -26,6 +26,7 @@ set(korlib_HEADERS
 set(korlib_SOURCES
     bumpmap.cpp
     module.cpp
+    physics.cpp
     PyHSPlasma.cpp
     sound.cpp
     texture.cpp

@@ -14,6 +14,7 @@
  * along with Korman.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+PY_WRAP_PLASMA(GenericPhysical, plGenericPhysical)
 PY_WRAP_PLASMA(Mipmap, plMipmap)
 PY_WRAP_PLASMA(Stream, hsStream)
 PY_WRAP_PLASMA(WAVHeader, plWAVHeader)
