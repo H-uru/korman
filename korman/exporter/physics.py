@@ -13,10 +13,13 @@
 #    You should have received a copy of the GNU General Public License
 #    along with Korman.  If not, see <http://www.gnu.org/licenses/>.
 
+from __future__ import annotations
+
 import bmesh
 import bpy
 import itertools
 import mathutils
+from typing import *
 import weakref
 
 import numpy as np
@@ -52,24 +55,14 @@ class PhysicsConverter:
         for i in props.get("collide_groups", []):
             physical.collideGroup |= 1 << getattr(plSimDefs, i)
 
-    def _convert_indices(self, mesh):
-        indices = []
-        for face in mesh.tessfaces:
-            v = face.vertices
-            if len(v) == 3:
-                indices += v
-            elif len(v) == 4:
-                indices += (v[0], v[1], v[2],)
-                indices += (v[0], v[2], v[3],)
-        return indices
-
-    def _convert_mesh_fast(
+    def _convert_mesh_data(
         self,
         bo: bpy.types.Object,
         physical: plGenericPhysical,
         local_space: bool,
-        mat: mathutils.Matrix
-    ) -> np.ndarray:
+        mat: mathutils.Matrix,
+        indices: bool = True
+    ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
         mesh = bo.to_mesh(bpy.context.scene, True, "RENDER", calc_tessface=False)
         with TemporaryObject(mesh, bpy.data.meshes.remove):
             if not local_space:
@@ -87,43 +80,25 @@ class PhysicsConverter:
                 physical.rot = utils.quaternion(mat.to_quaternion())
                 co *= np.array(mat.to_scale(), dtype=np.float32)
 
+            if indices:
+                mesh.calc_loop_triangles()
+                idx_buf = np.empty(len(mesh.loop_triangles) * 3, dtype=np.uint32)
+                # NOTE: This is not a straight copy, Blender has to plunder into
+                # the loops to get this. Code is easier, though.
+                mesh.loop_triangles.foreach_get("vertices", idx_buf)
+                idx_buf = idx_buf.reshape(-1, 3)
+                return co, idx_buf
+
             return co
 
-    def _convert_mesh_data(self, bo, physical, local_space, mat, indices=True):
-        mesh = bo.to_mesh(bpy.context.scene, True, "RENDER", calc_tessface=False)
-        with TemporaryObject(mesh, bpy.data.meshes.remove):
-            if local_space:
-                mesh.update(calc_tessface=indices)
-                physical.pos = hsVector3(*mat.to_translation())
-                physical.rot = utils.quaternion(mat.to_quaternion())
-
-                # Physicals can't have scale...
-                scale = mat.to_scale()
-                if scale[0] == 1.0 and scale[1] == 1.0 and scale[2] == 1.0:
-                    # Whew, don't need to do any math!
-                    vertices = [hsVector3(*i.co) for i in mesh.vertices]
-                else:
-                    # Dagnabbit...
-                    vertices = [hsVector3(i.co.x * scale.x, i.co.y * scale.y, i.co.z * scale.z) for i in mesh.vertices]
-            else:
-                # apply the transform to the physical itself
-                utils.transform_mesh(mesh, mat)
-                mesh.update(calc_tessface=indices)
-                vertices = [hsVector3(*i.co) for i in mesh.vertices]
-
-            # Trying to export a collider with no vertices, eh?
-            if not vertices:
-                raise ExportError(f"[{bo.name}]: Cannot export a collision mesh with no vertices!")
-
-            if indices:
-                return (vertices, self._convert_indices(mesh))
-            else:
-                return vertices
-
-    def generate_flat_proxy(self, bo, so, **kwargs):
+    def generate_flat_proxy(
+        self,
+        bo: bpy.types.Object,
+        so: plSceneObject,
+        z_coord: Optional[float] = None,
+        **kwargs
+    ) -> None:
         """Generates a flat physical object"""
-        z_coord = kwargs.pop("z_coord", None)
-
         if so.sim is None:
             simIface = self._mgr.add_object(pl=plSimulationInterface, bl=bo)
             physical = self._mgr.add_object(pl=plGenericPhysical, bl=bo)
@@ -132,29 +107,23 @@ class PhysicsConverter:
             physical.object = so.key
             physical.sceneNode = self._mgr.get_scene_node(bl=bo)
 
-            mesh = bo.to_mesh(bpy.context.scene, True, "RENDER", calc_tessface=False)
-            with TemporaryObject(mesh, bpy.data.meshes.remove):
-                # No mass and no emedded xform, so we force worldspace collision.
-                utils.transform_mesh(mesh, bo.matrix_world)
-                mesh.update(calc_tessface=True)
+            co, indices = self._convert_mesh_data(
+                bo, physical, local_space=False, mat=bo.matrix_world
+            )
 
-                if z_coord is None:
-                    # Ensure all vertices are coplanar
-                    z_coords = [i.co.z for i in mesh.vertices]
-                    delta = max(z_coords) - min(z_coords)
-                    if delta > 0.0002:
-                        raise ExportAssertionError()
-                    vertices = [hsVector3(*i.co) for i in mesh.vertices]
-                else:
-                    # Flatten out all points to the given Z-coordinate
-                    vertices = [hsVector3(i.co.x, i.co.y, z_coord) for i in mesh.vertices]
-                physical.verts = vertices
-                physical.indices = self._convert_indices(mesh)
-                physical.boundsType = plSimDefs.kProxyBounds
+            # If no explicit Z coordinate was given, assert that the vertices are largely coplanar.
+            # Otherwise, flatten the mesh crappily.
+            if z_coord is None and co[..., 2].max() - co[..., 2].min() > 0.0002:
+                raise ExportAssertionError()
+            if z_coord is not None:
+                co[..., 2] = z_coord
 
-                group_name = kwargs.get("member_group")
-                if group_name:
-                    physical.memberGroup = getattr(plSimDefs, group_name)
+            physical.boundsType = plSimDefs.kProxyBounds
+            korlib.stuff_triangle_bounds(physical, co, indices)
+
+            group_name = kwargs.get("member_group")
+            if group_name:
+                physical.memberGroup = getattr(plSimDefs, group_name)
         else:
             simIface = so.sim.object
             physical = simIface.physical.object
@@ -323,7 +292,7 @@ class PhysicsConverter:
     def _export_box(self, bo, physical, local_space, mat):
         """Exports box bounds based on the object"""
         physical.boundsType = plSimDefs.kBoxBounds
-        vertices = self._convert_mesh_fast(bo, physical, local_space, mat)
+        vertices = self._convert_mesh_data(bo, physical, local_space, mat, indices=False)
         korlib.stuff_box_bounds(physical, vertices)
 
     def _export_hull(self, bo, physical, local_space, mat):
@@ -360,7 +329,7 @@ class PhysicsConverter:
         """Exports sphere bounds based on the object"""
         physical.boundsType = plSimDefs.kSphereBounds
 
-        vertices = self._convert_mesh_fast(bo, physical, local_space, mat)
+        vertices = self._convert_mesh_data(bo, physical, local_space, mat, indices=False)
         korlib.stuff_sphere_bounds(physical, vertices)
 
     def _export_trimesh(self, bo, physical, local_space, mat):
@@ -375,8 +344,7 @@ class PhysicsConverter:
             physical.boundsType = plSimDefs.kExplicitBounds
             vertices, indices = self._convert_mesh_data(bo, physical, local_space, mat)
 
-        physical.verts = vertices
-        physical.indices = indices
+        korlib.stuff_triangle_bounds(physical, vertices, indices)
 
     def is_dedicated_subworld(self, bo, sanity_check=True):
         """Determines if a subworld object defines an alternate physics world"""

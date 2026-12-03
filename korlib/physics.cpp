@@ -71,6 +71,46 @@ static int IConvertVectorBuffer(PyObject* obj, void* buf) {
     return 1;
 }
 
+static int IConvertIndexBuffer(PyObject* obj, void* buf) {
+    PyBufferRef& view = *((PyBufferRef*)buf);
+    if (PyObject_GetBuffer(obj, view.get(), PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) < 0)
+        return 0;
+    if (*view->format && strchr("IL", *view->format) == nullptr) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "index buffer should use format code 'I' or 'L', not '%s'",
+            view->format
+        );
+        return 0;
+    }
+    if (view->itemsize != sizeof(uint32_t)) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "index buffer items should be %zu bytes, not %zi",
+            sizeof(uint32_t),
+            view->itemsize
+        );
+        return 0;
+    }
+    if (view->ndim != 2) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "index buffer should be 2 dimensions, not %i dimensions",
+            view->ndim
+        );
+        return 0;
+    }
+    if (view->shape[1] != 3) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "index buffer should have shape (N, 3), not (N, %zi)",
+            view->shape[1]
+        );
+        return 0;
+    }
+    return 1;
+}
+
 // ============================================================================
 
 static PyObject* stuff_box_bounds(PyObject*, PyObject* args) {
@@ -103,7 +143,48 @@ static PyObject* stuff_sphere_bounds(PyObject*, PyObject* args) {
     Py_RETURN_NONE;
 }
 
+static PyObject* stuff_triangle_bounds(PyObject*, PyObject* args) {
+    pyGenericPhysical* phys;
+    PyBufferRef vertices;
+    PyBufferRef indices;
+    if (!PyArg_ParseTuple(
+        args,
+        "O!O&O&:stuff_triangle_bounds",
+        pyGenericPhysical_Type, &phys,
+        IConvertVectorBuffer, &vertices,
+        IConvertIndexBuffer, &indices
+    ))
+        return nullptr;
+
+    // Quick sanity check: make sure they aren't stuffing invalid indices.
+    uint32_t* idxp = (uint32_t*)indices->buf;
+    uint32_t* endp = (uint32_t*)indices->buf + (indices->shape[0] * indices->shape[1]);
+    while (idxp < endp) {
+        if (*idxp >= vertices->shape[0]) {
+            PyErr_Format(
+                PyExc_ValueError,
+                "index buffer references vertex %u, but vertex buffer has only %zi vertices",
+                *idxp,
+                vertices->shape[0]
+            );
+            return nullptr;
+        }
+        ++idxp;
+    }
+
+    // Accepts number of vertices, not number of channels.
+    phys->fThis->setVerts(vertices->shape[0], (hsVector3*)vertices->buf);
+
+    // Accepts number of indices, not triangles.
+    phys->fThis->setIndices(
+        indices->shape[0] * indices->shape[1],
+        (uint32_t*)indices->buf
+    );
+    Py_RETURN_NONE;
+}
+
 // ============================================================================
 
 KORLIB_FUNCTION_VARARGS(stuff_box_bounds)
 KORLIB_FUNCTION_VARARGS(stuff_sphere_bounds)
+KORLIB_FUNCTION_VARARGS(stuff_triangle_bounds)
