@@ -30,13 +30,16 @@ from ..helpers import bmesh_from_object, TemporaryObject
 from .. import korlib
 from . import utils
 
+if TYPE_CHECKING:
+    from ..exporter import Exporter, ExportManager
+
 def _set_phys_prop(prop, sim, phys, value=True):
     """Sets properties on plGenericPhysical and plSimulationInterface (seeing as how they are duped)"""
     sim.setProperty(prop, value)
     phys.setProperty(prop, value)
 
 class PhysicsConverter:
-    def __init__(self, exporter):
+    def __init__(self, exporter: Exporter):
         self._exporter = weakref.ref(exporter)
         self._bounds_converters = {
             "box": self._export_box,
@@ -359,7 +362,7 @@ class PhysicsConverter:
         return subworld_mod.is_dedicated_subworld(self._exporter())
 
     @property
-    def _mgr(self):
+    def _mgr(self) -> ExportManager:
         return self._exporter().mgr
 
     @property
