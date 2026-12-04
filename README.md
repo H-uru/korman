@@ -6,7 +6,7 @@ and its open source variant, CyanWorlds.com Engine. For more information, visit 
 
 Dependencies
 ------------
-- [Blender](http://blender3d.org) - 3D modeling software
+- [Blender 2.79](http://github.com/H-uru/blender) - 3D modeling software
 - [libHSPlasma](https://github.com/H-uru/libhsplasma) - Universal Plasma library used for manipulating data
 
 Building
